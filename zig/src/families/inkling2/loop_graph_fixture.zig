@@ -60,6 +60,7 @@ pub const Fixture = struct {
         f.kernels.tfq3 = null;
         f.kernels.tfq5 = null;
         f.kernels.draft = null;
+        f.kernels.moe.prompt_act = null;
         var next: usize = 100;
         functions(engine.Kernels, &f.kernels, d, &next);
         f.kernels.moe.resident = 8;

@@ -44,6 +44,7 @@ pub const Kernels = struct {
     plan: cuda.Function,
     decode: cuda.Function,
     prompt: cuda.Function,
+    prompt_act: ?cuda.Function = null,
     act: cuda.Function,
     combine: cuda.Function,
     resident: usize,
@@ -57,6 +58,7 @@ pub const Kernels = struct {
             .plan = try mod.function("tf_ink2moe_plan"),
             .decode = decode,
             .prompt = try mod.function("tf_ink2moe_prompt_up"),
+            .prompt_act = if (try d.currentCapability() == 120) try mod.function("tf_ink2moe_prompt_w13_act") else null,
             .act = try mod.function("tf_ink2moe_act"),
             .combine = try mod.function("tf_ink2moe_combine"),
             .resident = @max(1, try decode.occupancy(128, 0)) * sms,
@@ -175,19 +177,35 @@ pub fn run(k: *const Kernels, s: cuda.Stream, l: Layer, caps: experts.Caps, x: u
     try cuda.launch.launch(k.plan, .{ .grid = .{ .x = 1, .y = 1, .z = 1 }, .block = .{ .x = 32 } }, s, &g);
 
     const fn_ = if (listed) k.prompt else k.decode;
-    if (listed) {
-        try projection(s, fn_, true, k.resident, x, x_stride, slots, weight(l.w13, l, 0, 2), b.items, b.item_count, b.members, b.gate, 0, item_bound);
-        try projection(s, fn_, true, k.resident, x, x_stride, slots, weight(l.w13, l, 1, 2), b.items, b.item_count, b.members, b.up, 0, item_bound);
+    if (if (listed) k.prompt_act else null) |paired| {
+        const nb = @divExact(l.w13.n, 32);
+        var a: cuda.Args = .{};
+        a.add(x);
+        a.add(i32d(x_stride));
+        a.add(i32d(slots));
+        a.add(weight(l.w13, l, 0, 1));
+        a.add(i32d(@divExact(l.w13.k, 32)));
+        a.add(i32d(nb));
+        for ([_]u64{ b.items, b.item_count, b.members, b.act }) |v| a.add(v);
+        a.add(i32d(intermediate));
+        a.add(@as(i32, -1));
+        a.add(caps.gate);
+        a.add(caps.up);
+        try cuda.launch.launch(paired, .{ .grid = .{ .x = @intCast((item_bound * nb + 3) / 4), .y = 1, .z = 1 }, .block = .{ .x = 128 } }, s, &a);
     } else {
-        try projection(s, fn_, false, k.resident, x, x_stride, slots, weight(l.w13, l, 0, 1), b.items, b.item_count, b.members, b.gate, b.up, item_bound);
+        if (listed) {
+            try projection(s, fn_, true, k.resident, x, x_stride, slots, weight(l.w13, l, 0, 2), b.items, b.item_count, b.members, b.gate, 0, item_bound);
+            try projection(s, fn_, true, k.resident, x, x_stride, slots, weight(l.w13, l, 1, 2), b.items, b.item_count, b.members, b.up, 0, item_bound);
+        } else {
+            try projection(s, fn_, false, k.resident, x, x_stride, slots, weight(l.w13, l, 0, 1), b.items, b.item_count, b.members, b.gate, b.up, item_bound);
+        }
+        var aa: cuda.Args = .{};
+        for ([_]u64{ b.gate, b.up, b.act }) |v| aa.add(v);
+        aa.add(i32d(pairs * intermediate));
+        aa.add(caps.gate);
+        aa.add(caps.up);
+        try cuda.launch.launch(k.act, .{ .grid = .{ .x = @intCast((pairs * intermediate + 255) / 256), .y = 1, .z = 1 }, .block = .{ .x = 256 } }, s, &aa);
     }
-
-    var aa: cuda.Args = .{};
-    for ([_]u64{ b.gate, b.up, b.act }) |v| aa.add(v);
-    aa.add(i32d(pairs * intermediate));
-    aa.add(caps.gate);
-    aa.add(caps.up);
-    try cuda.launch.launch(k.act, .{ .grid = .{ .x = @intCast((pairs * intermediate + 255) / 256), .y = 1, .z = 1 }, .block = .{ .x = 256 } }, s, &aa);
     try projection(s, fn_, listed, k.resident, b.act, intermediate, 0, weight(l.w2, l, 0, 1), b.items, b.item_count, b.members, b.down, 0, item_bound);
     try combine(k, s, pick, weights, b.down, out, rows, hidden, slots, l.experts);
 }

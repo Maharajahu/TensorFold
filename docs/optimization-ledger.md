@@ -424,6 +424,8 @@ below; these are estimates for planning a port, not results.
 11. **Projections that share an input, in one launch.** Projections that read the same input (q/k/v/gate, gate/up)
     run as one grouped launch or one fused GEMM, byte-equal to separate launches. [#1783] does this for affine-4
     decode and verify on GB10; [#1439] runs up to four BF16 prompt projections in one grid on Qwen3.8.
+    Inkling 2 Mini's SM120 prompt path computes routed gate and up together, rounds both to BF16,
+    and writes the softcapped activation directly for W2. It uses the existing expert plan from 32 rows.
 
     | Family | Gain (measured) | Where |
     | --- | --- | --- |
