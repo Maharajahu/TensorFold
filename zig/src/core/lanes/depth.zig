@@ -126,8 +126,7 @@ pub const Rule = struct {
 
     /// A stream's first round carries the prefill-to-decode switch: its time stays out of the costs.
     pub fn observeCost(r: *Rule, drafts: i64, ms: f64, initializing: bool, who: ?Who) !void {
-        // Inkling's first call warms cuBLAS and its second instantiates this graph width.
-        // Both still count in request latency. Price later windows from their replay times.
+        // Exclude cuBLAS warmup and graph instantiation from the replay-cost estimate.
         if (r.k.graph_startup_rounds != 0 and drafts > 0 and drafts < r.first_window_visits.len) {
             const count = &r.first_window_visits[@intCast(drafts)];
             if (count.* < r.k.graph_startup_rounds) {

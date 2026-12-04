@@ -1,9 +1,8 @@
 #pragma once
 
-// TensorFold contributors, Apache-2.0. Inkling 2 Mini DFlash2 CUDA operators
-// adapted for the BLACKFURY DLL translation unit from TensorFold #5762
-// (0999ae1737a95400a5a32d3c4407e5437d1fbbf6).
-// Inkling 2 Mini DFlash2: BF16 residuals, grouped dynamic convolutions, sliding/block GQA, and path selection.
+// Copyright TensorFold contributors, Apache-2.0.
+
+// Adapted from TensorFold #5762, commit 0999ae1737a95400a5a32d3c4407e5437d1fbbf6 (Apache-2.0).
 #include <cstdint>
 #include <cuda_bf16.h>
 #include <math_constants.h>

@@ -1,6 +1,4 @@
-    // Global attention rows before the cut cannot change on this single lane.
-    // Local attention, its widened mirror, the convolutions and D2 observations
-    // wrap or advance during decode. Keep exactly those buffers in a private slot.
+    // Save the local ring, mirror, convolution and D2 state; global KV below the cut is immutable.
     struct CacheRegion { void* live; size_t bytes; };
     std::vector<CacheRegion> prefix_regions;
     unsigned char* prefix_storage = nullptr;
@@ -58,8 +56,7 @@
             decode_steps = 0;
             dflash2->reset();
             dflash2->end = count;
-            // Mirrors the ordinary prefill's prompt histogram and reconstructs
-            // the target suffix table / history used by D2 proposal selection.
+            // Rebuild the prompt histogram and suffix history used by the D2 proposer.
             record_ids(0, ids_host, count);
 #ifdef TF_INKLING_PARITY_LOGITS
             load_teacher();

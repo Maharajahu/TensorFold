@@ -2,6 +2,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const sys = @import("sys");
+const env = sys.environment;
 const api = @import("engine_api");
 const lanes = @import("lanes");
 const st = @import("core").safetensors;
@@ -71,8 +72,7 @@ const Host = struct {
     staged: usize = 0,
     proposals: [max_drafts]u32 = undefined,
     held_count: usize = 0,
-    // Single lane. Global KV below the checkpoint is append-only until a cold
-    // start. All overwriteable GPU state is saved separately by the CUDA side.
+    // Keep append-only global KV below the checkpoint and save overwriteable state separately.
     cache_op: ?CachedState = null,
     cache_ids: []u32 = &.{},
     cache_len: usize = 0,
@@ -155,9 +155,7 @@ const Host = struct {
         const end = @min(h.at + cap, prompt.len);
         const done = end == prompt.len;
         try h.run(prompt[h.at..end], done);
-        // Capture once, immediately before the last prefill block. The final
-        // short single-block request also keeps its first sampled token, keyed
-        // on the full sampler. Never split a GEMM merely to create a checkpoint.
+        // Checkpoint at the final block boundary and cache the first token for a sampler-matched short prompt.
         if (h.cache_op != null and ((done and prompt.len <= step and end < h.cache_ids.len) or
             (!done and end % step == 0 and prompt.len - end <= step)))
         {
@@ -317,9 +315,19 @@ fn loadExternalDraft(a: Allocator, gpa: Allocator, io: std.Io, lib: *sys.DynLib,
     if (load(model, &drafter, tensorBytes, detail.ptr, detail.len) != 0) return error.DFlash2WeightLoadFailed;
 }
 
+pub fn selected(o: api.Open) bool {
+    return supported and std.mem.eql(u8, o.model_type, model_type) and std.mem.eql(u8, sys.getenv("BF_INKLING_RELEASE_ROUTE") orelse "", "1");
+}
+
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     if (comptime !supported) {
         problem.* = "this BLACKFURY Exact Inkling port is built for Windows CUDA on SM120";
+        return null;
+    }
+    var common = o;
+    common.mtp_drafts = null; // This backend validates the seven trained DFlash2 masks below.
+    if (@import("../cuda_refusal.zig").backend(common)) |why| {
+        problem.* = why;
         return null;
     }
     const context = o.context orelse max_context;
@@ -374,7 +382,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         visits[i * 2 + 1] = if (v.core_pass) |p| p else -1;
     }
     var detail: [768]u8 = @splat(0);
-    const chunk = if (sys.getenv("TENSORFOLD_PREFILL_TOKENS")) |v| std.fmt.parseInt(u32, v, 10) catch 0 else default_chunk;
+    const chunk = if (env.rawText("TENSORFOLD_PREFILL_TOKENS")) |v| std.fmt.parseInt(u32, v, 10) catch 0 else default_chunk;
     if (chunk < 64 or chunk > 16384 or chunk % 64 != 0) {
         problem.* = "Inkling TENSORFOLD_PREFILL_TOKENS must be a multiple of 64 between 64 and 16384";
         lib.close();
@@ -443,8 +451,8 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     errdefer gpa.destroy(h);
     var costs: [max_drafts]lanes.config.Cost = undefined;
     var cost_count: usize = 0;
-    const price_env: [*:0]const u8 = if (o.drafter != null) "TF_INKLING_DFLASH2_WINDOW_MS" else "TF_INKLING_DSPARK_WINDOW_MS";
-    if (sys.getenv(price_env)) |s| {
+    const prices = if (o.drafter != null) env.rawText("TF_INKLING_DFLASH2_WINDOW_MS") else env.rawText("TF_INKLING_DSPARK_WINDOW_MS");
+    if (prices) |s| {
         var it = std.mem.splitScalar(u8, s, ',');
         while (it.next()) |field| {
             const ms = std.fmt.parseFloat(f64, field) catch return error.InvalidInklingWindowCosts;
@@ -483,9 +491,9 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     };
     errdefer h.config.deinit(gpa);
     if (o.drafter != null) {
-        if (sys.getenv("TF_INKLING_GRAPH") != null and sys.getenv("TF_INKLING_D2_PRICE_REPLAY") != null)
+        if ((try env.value(bool, "TF_INKLING_GRAPH", env.rawText("TF_INKLING_GRAPH"), false)) and (try env.value(bool, "TF_INKLING_D2_PRICE_REPLAY", env.rawText("TF_INKLING_D2_PRICE_REPLAY"), false)))
             h.config.k.graph_startup_rounds = 2;
-        h.config.k.fixed_probe_depth = sys.getenv("TF_INKLING_D2_FIXED_PROBE_DEPTH") != null;
+        h.config.k.fixed_probe_depth = (try env.value(bool, "TF_INKLING_D2_FIXED_PROBE_DEPTH", env.rawText("TF_INKLING_D2_FIXED_PROBE_DEPTH"), false));
     }
     h.core = lanes.Engine.init(gpa, &h.config, .{
         .ptr = h,

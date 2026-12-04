@@ -5,8 +5,7 @@ namespace tf_inkling_mini {
 namespace control_fusion {
 constexpr int span = 32;
 
-// The reference calls GemmEx(T,N), multiplying transposed weights by input.
-// Each warp evaluates 16 weight rows and 16 input rows, in K=16 steps.
+// Match GemmEx(T,N) with 16 weight rows, 16 input rows and K steps of 16.
 template<bool inspect = false>
 __global__ void project_apply(const Bf* hidden, const Bf* gain, const Bf* forget, const float* x,
                               const float* message, float* out, float* projected_gain = nullptr,

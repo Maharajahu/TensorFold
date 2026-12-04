@@ -2,8 +2,7 @@
 
 namespace inkling_kv {
 
-// Store the raw BF16 widening of each E4M3 code. Attention still applies the
-// original per-row scales at the original QK and probability boundaries.
+// Widen E4M3 codes to BF16 and apply row scales at the original QK and probability boundaries.
 __global__ void mirror_codes(Fp8 cache, uint16_t* keys, uint16_t* values, int rows,
                              int heads, int ring, const int* positions) {
     const int i = int(blockIdx.x * blockDim.x + threadIdx.x);

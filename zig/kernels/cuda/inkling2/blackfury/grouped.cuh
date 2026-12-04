@@ -1,7 +1,6 @@
 #pragma once
 namespace tf_inkling_mini {
-// Only used on a local verifier visit whose Q/K/V controllers share input x.
-// normed bank lanes have physical pitch 7; GEMM projections are issued at 8.
+// The shared-QKV verifier reads bank lanes at pitch seven and issues GEMM at pitch eight.
 __global__ void cg_prepare(const float* x,const Bf* normed,Bf* out,int bank_pitch,int projection_pitch) {
     __shared__ float sh[8]; const int row=blockIdx.x, source=row*width, t=threadIdx.x;
     float vals[width/256], sum=0.0f;

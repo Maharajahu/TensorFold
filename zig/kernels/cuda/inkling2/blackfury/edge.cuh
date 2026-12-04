@@ -69,8 +69,7 @@ __device__ __forceinline__ void edgeTile(const uint16_t* __restrict__ q, const u
             l[0] = l[1] = 0.0f;
         }
         if constexpr (split_copy) {
-            // Wait for K and for all consumers of the previous V. The new V copy
-            // overlaps QK and softmax, which require only K and its row scales.
+            // Wait for K and old V consumers, then overlap the next V copy with QK and softmax.
             tf_common::cp_wait<0>();
             __syncthreads();
             edgeMove<false,warps*32,clean>(smem+kTile,v16,cache,row_scales[0],head_base,kt,k_hi);
@@ -176,8 +175,7 @@ __device__ __forceinline__ void edgeTile(const uint16_t* __restrict__ q, const u
                 acc[n][3] *= alpha[1];
             }
             if constexpr (split_copy) {
-                // All warps have consumed K here. Fetch the next K while PV
-                // consumes the current V from the other half of shared memory.
+                // Fetch the next K while PV consumes V from the other half of shared memory.
                 tf_common::cp_wait<0>();
                 __syncthreads();
                 if(it+1<stop)edgeMove<true,warps*32,clean>(smem,k16,cache,row_scales[0],head_base,kt+kKeys,k_hi);

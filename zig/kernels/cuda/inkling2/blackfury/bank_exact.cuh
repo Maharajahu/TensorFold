@@ -2,8 +2,7 @@
 
 namespace tf_inkling_mini {
 
-// The bank of residual streams is frozen throughout one recurrent pass. Compute
-// its messages for all 48 controller queries in parallel before the first visit.
+// Compute all 48 controller messages while the residual bank is frozen.
 __global__ void prepare_bank(Streams bank, const float* q, const float* kv, float* cache,
                              Bf* normalized, int capacity) {
     const int slot = blockIdx.y, row = blockIdx.x;
@@ -46,8 +45,7 @@ __global__ void prepare_controller_pair(const float* x, const Bf* normalized_mes
     for (int i = 0; i < width / 256; ++i) pairs[dest + threadIdx.x + i * 256] = bf(v[i] * scale);
 }
 
-// Four distinct queries consume each frozen bank row once. Keep only their
-// coefficients until the individual controllers run, rather than 48 full vectors.
+// Share each frozen bank row across four queries and retain only their coefficients.
 __global__ void prefill_bank_coefficients(Streams bank,const float* q,const float* kv,float* coeff,int pitch){
     constexpr int kinds=4;
     __shared__ float partial[kinds+1][8],norm[max_blocks],scores[kinds][max_blocks];

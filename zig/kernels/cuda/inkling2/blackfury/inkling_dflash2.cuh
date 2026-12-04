@@ -503,8 +503,7 @@ struct DFlash2 {
             words(predecessor), words(successor), WalkArgs{unsigned(depth), selector_rank, shortlist, vocab, softcap},
             sequence);
         };
-        // Retained keys and all launch shapes are constant once the window is full.
-        // The two kernels that consume the absolute position read it from this stream.
+        // A full draft window fixes the launch shapes; the consuming kernels read the position from the stream.
         const bool stable = graph_enabled && end >= context_window;
         if (!stable || !warmed[depth]) {
             enqueue();

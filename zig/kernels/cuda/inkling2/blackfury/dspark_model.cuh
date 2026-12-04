@@ -441,8 +441,7 @@ struct Dspark {
         tf_ink2_dsp_ctx<<<(3 * draft_rank + 7) / 8, 256, 0, s>>>(
             words(x), words(frnn), words(rnn), words(rnn_bias), context, draft_block, width, draft_rank);
         CUDA(cudaMemsetAsync(state, 0, draft_rank * sizeof(Bf), s));
-        // The first prediction is already known from the target. Condition subsequent
-        // Markov steps on that token while running the original recurrence.
+        // Condition remaining Markov steps on the target's known first prediction.
         for (int j = 0; j <= depth; ++j) {
 #if TF_OPT_DSP_RNN
             dsp_rnn_project_exact<draft_rank><<<3 * draft_rank / 4, 128, 0, s>>>(context + (j + 1) * 3 * draft_rank,

@@ -1,6 +1,4 @@
-// Inkling's activation formats are specified in the checkpoint's hf_quant_config.json.
-// Store exact code * block scale products in BF16 for the native vector and WMMA paths.
-// The separate NVFP4 row scale is applied after the BF16 accumulator boundary.
+// Store code times block scale in BF16 and apply the NVFP4 row scale after the accumulator boundary.
 __device__ __forceinline__ float2 rounded_fp4_pair(float x, float y, float scale, float inverse) {
     const float2 codes = static_cast<float2>(__nv_fp4x2_e2m1(make_float2(x * inverse, y * inverse)));
     return make_float2(codes.x * scale, codes.y * scale);

@@ -30,8 +30,7 @@ __global__ void bounded_race(const float* logits,int stride,int count,SamplingRu
             l[p]=capped_logit(raw);
             bits[p]=sample_mix(key^uint64_t(token))>>12;
             const int k=__clzll(((1ULL<<52)-1)^bits[p])-11;
-            // For k>=2, u>=1/2 and -ln(u) <= 2(1-u) < 2^(2-k).
-            // At k=1 the smallest representable u is 2^-53 and its noise exceeds -4.
+            // For k>=2, -ln(u)<=2(1-u)<2^(2-k); k=1 permits u=2^-53 with noise above -4.
             const double low=k==1?-4.0:0.69*(k-2)-0.001;
             lb=fmax(lb,__fma_rd(rule.temperature,low,double(l[p])));
         }else {l[p]=-INFINITY;bits[p]=0;}

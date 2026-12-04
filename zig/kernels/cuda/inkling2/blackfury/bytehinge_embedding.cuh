@@ -1,9 +1,7 @@
-// ByteHinge lossless BF16 row codec from BLACKFURY Exact v1.0.6, specialized
-// for the Inkling input embedding. All consumer arithmetic stays in normalize_embedding_row.
+// ByteHinge widens Inkling embedding rows losslessly before normalize_embedding_row.
 namespace bytehinge {
 constexpr unsigned groups = width / 8;
-// These fixed bases maximize 8/16-code coverage of the actual Inkling embedding.
-// Outlying exponents of any representable BF16 value use the original 16-bit exception path.
+// Exponents outside the common 8/16-code bases keep their original 16 bits.
 constexpr unsigned base3 = 121, base4 = 114;
 static_assert(width % 32 == 0 && width < 65536, "ByteHinge row layout");
 struct Descriptor { uint32_t offset16, info; };

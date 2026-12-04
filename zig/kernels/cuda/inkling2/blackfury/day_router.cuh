@@ -5,8 +5,7 @@ __global__ void route(const float* logits,const float* bias,int* indices,float* 
                       int* counts,int* slots,int rows,int grouped) {
     using namespace tf_inkling_mini;
     const int lane=threadIdx.x%32,warp=threadIdx.x/32,r=blockIdx.x*warps+warp;
-    // The last CTA may have incomplete rows. Predicated loads allow all warps
-    // to participate in the optional CTA staging below.
+    // Predicate loads for the partial final block so every warp participates in staging.
     int ec[4];float raw[4],score[4];
     float4 x{},b{};
     if constexpr(contiguous){if(r<rows){

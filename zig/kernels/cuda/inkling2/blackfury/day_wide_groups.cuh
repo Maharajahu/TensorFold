@@ -1,7 +1,6 @@
 #pragma once
 namespace tf_inkling_mini {
-// Preserve the original descriptor ordering: first contributing slot, then adjacent pairs.
-// One shared 32-bit ballot per expert per warp handles up to sixteen top-eight tokens.
+// Ballot once per expert and warp, retaining first-slot and adjacent-pair order.
 __global__ void plan_wide_verify(const int* ids,int routes,unsigned long long* groups) {
     __shared__ unsigned bits[128][4];
     __shared__ int subtotal[4],rank0[128];

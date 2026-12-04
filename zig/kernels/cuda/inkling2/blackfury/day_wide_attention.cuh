@@ -174,8 +174,7 @@ __device__ __forceinline__ void large_tiled(const uint16_t* __restrict__ q, cons
                 }
             }
             if constexpr (threads==32) __syncwarp(); else __syncthreads();
-            // Every warp queues its copy before any warp can skip the tile math.
-            // The previous packed tile is no longer read after the CTAs' barrier.
+            // The CTA finishes reading the old tile before every warp queues the next copy.
             if constexpr (DRAFT_PIPE)
                 if (kt + kKeys <= k_hi)
                     queue_draft_fp8_tile(cache, packed, kt + kKeys, k_lo, k_hi, ring, kv_heads, kvh);
@@ -212,8 +211,7 @@ __device__ __forceinline__ void large_tiled(const uint16_t* __restrict__ q, cons
                 }
             }
             float mx[2] = {-INFINITY, -INFINITY};
-            // All 16 warp query/head pairs may use an entire 64-key tile.
-            // The predicate is uniform, so its hot path can omit per-score bounds tests.
+            // All 16 warp pairs take the same bounds-free path for a full 64-key tile.
             const int warp_first=m0+warp*16,warp_end=warp_first+15;
             const bool all_live=(tune&2) && warp_end<total && kt>=s_lo && kt+63<=s_hi &&
                 kt>=s.p0+warp_end/group-window+1 && kt+63<=s.p0+warp_first/group;
@@ -234,8 +232,7 @@ __device__ __forceinline__ void large_tiled(const uint16_t* __restrict__ q, cons
                 }
             }else
 #ifdef TF_OPT_ATTN_DECODE
-            // Earlier blocks have no relative bias or causal mask on a live
-            // row. Test this once per warp instead of once per score.
+            // Check bias and masking once per warp for earlier live blocks.
             if (FAST_DECODE && window==0 && kt + kKeys - 1 + kExtent <= first_pos) {
                 for (int j = 0; j < 8; ++j) {
                     for (int e = 0; e < 4; ++e) {
@@ -249,8 +246,7 @@ __device__ __forceinline__ void large_tiled(const uint16_t* __restrict__ q, cons
             } else
 #endif
             {
-                // In a split global tile the chunk boundary is a multiple of 64.
-                // Every key in this loop is nonnegative. The causal test is d >= 0.
+                // For 64-aligned split tiles, all key indices are nonnegative and causality is d >= 0.
                 #pragma unroll
                 for(int j=0;j<8;++j){
                     #pragma unroll

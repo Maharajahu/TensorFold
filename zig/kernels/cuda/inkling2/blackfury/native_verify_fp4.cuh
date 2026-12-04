@@ -2,8 +2,7 @@
 
 namespace tf_inkling_mini::native_verify_fp4 {
 
-// The CUDA m16n8k64 fragment maps sixteen weight rows to the A operand and
-// up to eight routed token rows to the B operand. Both inputs stay NVFP4.
+// Use 16 NVFP4 weight rows as operand A and up to eight routed NVFP4 rows as operand B.
 __device__ __forceinline__ void mma(float (&acc)[4], const unsigned (&a)[4], uint2 b,
                                     unsigned weights_sf, unsigned input_sf) {
     const unsigned short zero = 0;

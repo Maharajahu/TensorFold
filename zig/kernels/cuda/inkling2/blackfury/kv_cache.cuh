@@ -8,8 +8,7 @@ __device__ __forceinline__ int piece(int key, int chunk) {
     return key * 128 + ((chunk ^ (key & 7)) << 3);
 }
 
-// Target visits use head-major rings. DSpark shares token-major rings between
-// committed context and its temporary proposal block. Each row has its own scale.
+// Target rings are head-major; DSpark shares one token-major ring for committed and draft rows.
 struct Fp8 {
     unsigned char *k = nullptr, *v = nullptr;
     float *ks = nullptr, *vs = nullptr;
@@ -49,8 +48,7 @@ __global__ void store(const uint16_t* keys, const uint16_t* values, Fp8 cache, i
     const auto code=tf_kv_fp8::quant_row<128, true>(x, d, (key ? cache.k : cache.v) + row * 128,
                                     (key ? cache.ks : cache.vs) + row, reduction);
     if constexpr(mirror){
-        // Only the newest ringful may write. Rejected decode writes can at most
-        // displace entries older than the sliding window including lookahead.
+        // Only the newest ringful writes, so rejected drafts cannot displace live sliding-context rows.
         if(int(blockIdx.x)+short_ring>=int(gridDim.x)){
             const int pos=(position?*position:start)+r;
             const size_t at=(size_t(h)*short_ring+pos%short_ring)*128+d;

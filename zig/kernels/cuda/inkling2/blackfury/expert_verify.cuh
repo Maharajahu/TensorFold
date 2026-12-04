@@ -2,8 +2,7 @@
 
 namespace tf_inkling_mini {
 
-// Build pairs of routes with the same expert so the projection can share each
-// packed weight word across two tokens without changing the dot product order.
+// Pair tokens routed to one expert to reuse packed weights in the original dot order.
 __global__ void plan_verify_experts(const int* ids, int routes, unsigned long long* groups) {
     constexpr unsigned full = 0xffffffffu;
     __shared__ unsigned long long by_expert[experts];

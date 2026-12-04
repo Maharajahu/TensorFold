@@ -1,5 +1,4 @@
-// Match an installed heuristic result on the measured CUDA library. A different
-// library or missing plan always uses the existing cuBLAS route.
+// Use the measured library plan when it matches, otherwise dispatch through cuBLAS.
 struct PromptProjectionPlans {
     struct Shape {
         int rows,n,segment;

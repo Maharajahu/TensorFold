@@ -167,16 +167,11 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     if (try refusals.sm110Startup(a, io, o, moss_image, targets, cuda_device.selectedCapability, problem)) return null;
     if (moss_image) return @import("moss_image_host.zig").open(a, gpa, io, o, problem);
     const bf = @import("blackfury_inkling/cuda_host.zig");
-    const use_blackfury = bf.supported and std.mem.eql(u8, o.model_type, bf.model_type) and
-        std.mem.eql(u8, platform.getenv("BF_INKLING_RELEASE_ROUTE") orelse "", "1");
-    var common = o;
-    // The release adapter validates its own DFlash2 depth against its seven trained masks.
-    if (use_blackfury) common.mtp_drafts = null;
-    if (refusals.backend(common)) |why| {
+    if (bf.selected(o)) return bf.open(a, gpa, io, o, problem);
+    if (refusals.backend(o)) |why| {
         problem.* = why;
         return null;
     }
-    if (use_blackfury) return bf.open(a, gpa, io, o, problem);
     if (std.mem.eql(u8, o.model_type, "qwen3")) return @import("cuda_qwen3.zig").open(a, gpa, io, o, problem, budget, windows);
     switch (try open_family.special(a, gpa, io, o, problem)) {
         .not_mine => {},
@@ -510,9 +505,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h, .halt = Host.halt };
 }
 const toGib = family_memory.toGib;
-
 const familyInfo = @import("cuda_family_info.zig").familyInfo;
-
 test {
     _ = @import("cuda_qwen_host_test.zig");
     _ = @import("cuda_family_info.zig");

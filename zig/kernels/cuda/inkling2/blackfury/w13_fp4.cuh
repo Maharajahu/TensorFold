@@ -1,5 +1,4 @@
-// Native prefill W13 on routed Inkling NVFP4 weights. The verifier and MXFP8 layers
-// keep their original kernels. The bulk gather and activation use the same tile map.
+// Bulk NVFP4 prefill shares its tile map with activation; verify and MXFP8 use their own kernels.
 extern "C" int inkling_grouped_nvfp4(const int*,int,int,int,int,const unsigned char*,const unsigned char*,const unsigned char*,const unsigned char*,void*,void*,size_t,cudaStream_t,int);
 extern "C" int inkling_grouped_nvfp4_pp(const int*,int,int,int,int,const unsigned char*,const unsigned char*,const unsigned char*,const unsigned char*,void*,void*,size_t,cudaStream_t,int);
 namespace w13 {
@@ -84,8 +83,7 @@ __global__ void finish(const Bf* y,const int2* map,const int* totals,const int* 
     *reinterpret_cast<uint2*>(out+size_t(slot)*cols+c)=*reinterpret_cast<uint2*>(results);
 }
 
-// Associate each large routed slot with the GEMM output row and its final scale.
-// Mark small slots explicitly: their BF16 results already live in the normal output.
+// Map large expert slots to GEMM rows and scales; small slots already hold BF16 outputs.
 __global__ void index_down(const int2* map, int tiles, bool large, const int* slots,
                            const int* counts, int rows, const float* maxima,
                            const float* weight_max, float inverse, int* index, float* scales) {
@@ -99,9 +97,7 @@ __global__ void index_down(const int2* map, int tiles, bool large, const int* sl
     if (large) scales[slot] = (maxima[slot] * weight_max[entry.x]) * inverse;
 }
 
-// Round each large-expert result at precisely the same BF16 boundary as finish<false>,
-// then add the eight routed values in their original order. Each warp reads eight
-// adjacent BF16 columns per lane across each expert output row.
+// Match finish<false> BF16 rounding and sum the eight expert outputs in their original order.
 __global__ void combine_down(const Bf* big, const Bf* small, const int* index,
                              const float* scales, Bf* output) {
     const int row = blockIdx.y;
@@ -143,8 +139,7 @@ __global__ void compare_routed_max(const float* first,const float* second,const 
     }
 }
 
-// Large experts keep their gated row on chip, quantize it once, and feed DOWN in
-// its final tile order. Padding is explicitly zeroed to match the ordinary gather.
+// Quantize the on-chip gated row once in DOWN tile order and zero its padding.
 template<bool check>
 __global__ void link_down(const Bf* y,const int2* map,const int* totals,const int* slots,const int* counts,
                           int rows,const float* maxima,const float* wmax,float inverse,const float* weights,

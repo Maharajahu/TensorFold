@@ -14,8 +14,7 @@ struct MixExactScratch {
     float rms_partial[mix_warps];
 };
 
-// Preserve the 256 original accumulators and both XOR reduction trees for
-// every source. A physical group owns a complete set of logical accumulators.
+// Keep all 256 logical accumulators and both XOR trees per source in their original order.
 template<int groups>
 __device__ __forceinline__ void mix_exact_coefficients(
     Streams streams, const float* query, int offset, MixExactScratch& scratch) {

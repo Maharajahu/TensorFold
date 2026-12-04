@@ -29,6 +29,7 @@ pub fn install(b: *std.Build, target: std.Build.ResolvedTarget, native_nvcc: ?[]
                 "-DTF_OPT_DSP_RNN=1",           "-DTF_OPT_PICK=1",                     "-DTF_OPT_MIX=2",
                 "-DTF_OPT_BANK=1",              "-DTF_INKLING_DFLASH2=1",
             });
+            cc.addDirectoryArg2(b.path(src), .{ .prefix = "-I" });
             cc.addFileArg(b.path(src ++ "model.cu"));
         }
         cc.addArgs(&.{ "-MD", "-MF" });

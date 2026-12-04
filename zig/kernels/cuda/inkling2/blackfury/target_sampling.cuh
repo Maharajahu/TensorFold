@@ -1,5 +1,4 @@
-// Request-keyed categorical sampling of the target's valid, softcapped FP32 logits.
-// Position is the absolute predicted token index, independent of speculative width.
+// Key sampling of valid softcapped FP32 logits by absolute token position across speculative widths.
 #pragma once
 #include <cub/block/block_reduce.cuh>
 #include <cub/device/device_radix_sort.cuh>

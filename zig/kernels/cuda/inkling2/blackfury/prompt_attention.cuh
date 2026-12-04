@@ -78,8 +78,7 @@ __device__ __forceinline__ void loadTile(uint16_t* ks, uint16_t* vs, const uint1
     const size_t slot0 = static_cast<size_t>(interior || kt < ring ? kt : kt % ring);
 #ifdef TF_OPT_KV_MIRROR
     if constexpr (fp8) {
-        // An interior tile of the existing mirror has no masking or widening work.
-        // The last partial tile and callers without a mirror keep the general path.
+        // Use the unmasked mirror for complete interior tiles and the general path for tails.
         if (interior || (kc && vc && kt >= k_lo && kt + kKeys - 1 <= k_hi && slot0 + kKeys <= ring)) {
             if (threadIdx.x < kKeys) {
                 const size_t row = head_base / kDim + slot0 + threadIdx.x;
@@ -106,8 +105,7 @@ __device__ __forceinline__ void loadTile(uint16_t* ks, uint16_t* vs, const uint1
             ? make_float2(cache.ks[row], cache.vs[row]) : make_float2(0.0f, 0.0f);
     }
 #ifdef TF_OPT_KV_MIRROR
-    // Both pointers denote the unscaled BF16 widening of the quantized codes.
-    // A missing mirror keeps the compressed load, including FP8 row scales.
+    // A mirror holds unscaled BF16 codes; a missing mirror uses compressed rows and FP8 scales.
     if constexpr (fp8) {
         if (kc != nullptr && vc != nullptr) {
             loadTileData<false>(ks, vs, kc, vc, head_base, slot0, kt, k_lo, k_hi, cache);
@@ -127,8 +125,7 @@ template<bool key, int threads>
 __device__ __forceinline__ void loadMirror(uint16_t* destination, const uint16_t* source,
                                           inkling_kv::Fp8 cache, float2* scales,
                                           size_t head_base, int position) {
-    // The next tile's scale pair must be published together with K.
-    // Probability formation reads V scales before the V data wait.
+    // Publish both scales with K because probability formation needs the V scale before V arrives.
     if constexpr (key) {
         if (threadIdx.x < kKeys) {
             const size_t row = head_base / kDim + position + threadIdx.x;
@@ -217,8 +214,7 @@ __device__ __forceinline__ void promptTile(const uint16_t* __restrict__ q, const
             l[0] = l[1] = 0.0f;
         }
         if constexpr (split_copy) {
-            // Wait for K and for all consumers of the previous V. The new V copy
-            // overlaps QK and softmax, which require only K and its row scales.
+            // Wait for K and old V consumers, then overlap the next V copy with QK and softmax.
             tf_common::cp_wait<0>();
             __syncthreads();
             loadMirror<false, warps * 32>(smem + kTile, v16, cache, row_scales[0], head_base, kt);
@@ -317,8 +313,7 @@ __device__ __forceinline__ void promptTile(const uint16_t* __restrict__ q, const
                 acc[n][3] *= alpha[1];
             }
             if constexpr (split_copy) {
-                // All warps have consumed K here. Fetch the next K while PV
-                // consumes the current V from the other half of shared memory.
+                // Fetch the next K while PV consumes V from the other half of shared memory.
                 tf_common::cp_wait<0>();
                 __syncthreads();
                 if (it + 1 < n_tiles)
@@ -401,8 +396,7 @@ tf_ink2_attn_prompt_interior_overlap(TF_INK2_PROMPT_ARGS, inkling_kv::Fp8 cache)
 }
 
 
-// A long prompt block contains interiors even across its own diagonal. Classify
-// the containing 128-pair CTA identically for the 128- and 64-pair kernels.
+// Use the same 128-pair CTA classification for both kernel widths, even across the diagonal.
 template<bool accelerated>
 __global__ void __launch_bounds__(accelerated ? 128 : 256,1)
 prompt_diagonal(TF_INK2_PROMPT_ARGS, inkling_kv::Fp8 cache) {
