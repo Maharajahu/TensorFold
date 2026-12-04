@@ -63,6 +63,9 @@ pub const Fixture = struct {
         f.kernels.moe.prompt_act = null;
         var next: usize = 100;
         functions(engine.Kernels, &f.kernels, d, &next);
+        var row_groups: [2]cuda.Function = undefined;
+        functions(@TypeOf(row_groups), &row_groups, d, &next);
+        f.kernels.loop.qkv_group_fns = row_groups;
         f.kernels.moe.resident = 8;
         @import("loop_graph_recording.zig").conv = f.kernels.glue.conv.handle;
         f.model = .{ .gpa = a, .d = d, .w = &f.weights, .context = 32768, .layout = try @import("loop.zig").CacheLayout.init(&c.text, &f.weights.p, 32768) };

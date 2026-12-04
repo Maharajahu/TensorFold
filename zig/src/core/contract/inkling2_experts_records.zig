@@ -3,6 +3,8 @@ const registry = @import("registry.zig");
 
 /// nvcc 13.0's usage (nvcc -cubin per SM at the images' flags); 13.2 pending, 13.3 in measurements/pending_133.zig.
 pub const cuda = [_]registry.CudaRecord{
+    .{ .launch = .{ .name = "inkling2_loop_math tf_ink2_loop_qkv_group1", .symbol = "tf_ink2_loop_qkv_group1", .image = "inkling2_loop_math", .threads = 32, .min_sm = 80 }, .usage = .{ .{ .regs = 108, .static = 4736, .bound = 32 }, .{ .regs = 114, .static = 4736, .bound = 32 }, .{ .regs = 108, .static = 4736, .bound = 32 }, .{ .regs = 94, .static = 4736, .bound = 32 }, .{ .regs = 94, .static = 4736, .bound = 32 } } },
+    .{ .launch = .{ .name = "inkling2_loop_math tf_ink2_loop_qkv_group4", .symbol = "tf_ink2_loop_qkv_group4", .image = "inkling2_loop_math", .threads = 32, .min_sm = 80 }, .usage = .{ .{ .regs = 117, .static = 5120, .bound = 32 }, .{ .regs = 117, .static = 5120, .bound = 32 }, .{ .regs = 117, .static = 5120, .bound = 32 }, .{ .regs = 118, .static = 5120, .bound = 32 }, .{ .regs = 118, .static = 5120, .bound = 32 } } },
     .{ .launch = .{ .name = "inkling2_modelopt tf_ink2moe_prompt_w13_act", .symbol = "tf_ink2moe_prompt_w13_act", .image = "inkling2_modelopt", .threads = 128, .min_sm = 80 }, .usage = .{ .{ .regs = 157, .static = 34816, .bound = 128 }, .{ .regs = 162, .static = 34816, .bound = 128 }, .{ .regs = 162, .static = 34816, .bound = 128 }, .{ .regs = 225, .static = 34816, .bound = 128 }, .{ .regs = 225, .static = 34816, .bound = 128 } } },
     .{ .launch = .{ .name = "inkling2_experts tf_ink2x_group", .symbol = "tf_ink2x_group", .image = "inkling2_experts", .threads = 1024, .dynamic = 27648, .min_sm = 80 }, .usage = .{ .{ .regs = 28, .static = 144, .bound = 1024 }, .{ .regs = 36, .static = 144, .bound = 1024 }, .{ .regs = 36, .static = 144, .bound = 1024 }, .{ .regs = 35, .static = 144, .bound = 1024 }, .{ .regs = 35, .static = 144, .bound = 1024 } }, .later_pending = true },
     .{ .launch = .{ .name = "inkling2_experts tf_ink2x_rows", .symbol = "tf_ink2x_rows", .image = "inkling2_experts", .threads = 128, .min_sm = 80 }, .usage = .{ .{ .regs = 156, .static = 32832, .bound = 128 }, .{ .regs = 156, .static = 32832, .bound = 128 }, .{ .regs = 156, .static = 32832, .bound = 128 }, .{ .regs = 144, .static = 32832, .bound = 128 }, .{ .regs = 144, .static = 32832, .bound = 128 } }, .later_pending = true },
@@ -35,9 +37,13 @@ pub const cuda = [_]registry.CudaRecord{
 };
 /// nvcc 13.2 raises the merged prompt epilogue's Blackwell register count by one.
 pub const cuda_132 = [_]registry.Override{
+    .{ .name = "inkling2_loop_math tf_ink2_loop_qkv_group1", .usage = .{ .{ .regs = 108, .static = 4736, .bound = 32 }, .{ .regs = 114, .static = 4736, .bound = 32 }, .{ .regs = 108, .static = 4736, .bound = 32 }, .{ .regs = 95, .static = 4736, .bound = 32 }, .{ .regs = 95, .static = 4736, .bound = 32 } } },
+    .{ .name = "inkling2_loop_math tf_ink2_loop_qkv_group4", .usage = .{ .{ .regs = 117, .static = 5120, .bound = 32 }, .{ .regs = 117, .static = 5120, .bound = 32 }, .{ .regs = 117, .static = 5120, .bound = 32 }, .{ .regs = 110, .static = 5120, .bound = 32 }, .{ .regs = 110, .static = 5120, .bound = 32 } } },
     .{ .name = "inkling2_modelopt tf_ink2moe_prompt_w13_act", .usage = .{ .{ .regs = 157, .static = 34816, .bound = 128 }, .{ .regs = 162, .static = 34816, .bound = 128 }, .{ .regs = 162, .static = 34816, .bound = 128 }, .{ .regs = 226, .static = 34816, .bound = 128 }, .{ .regs = 226, .static = 34816, .bound = 128 } } },
 };
 /// nvcc 13.3 returns to the register counts recorded with 13.0.
 pub const cuda_133 = [_]registry.Override{
+    .{ .name = "inkling2_loop_math tf_ink2_loop_qkv_group1", .usage = .{ .{ .regs = 108, .static = 4736, .bound = 32 }, .{ .regs = 114, .static = 4736, .bound = 32 }, .{ .regs = 108, .static = 4736, .bound = 32 }, .{ .regs = 95, .static = 4736, .bound = 32 }, .{ .regs = 95, .static = 4736, .bound = 32 } } },
+    .{ .name = "inkling2_loop_math tf_ink2_loop_qkv_group4", .usage = .{ .{ .regs = 117, .static = 5120, .bound = 32 }, .{ .regs = 117, .static = 5120, .bound = 32 }, .{ .regs = 117, .static = 5120, .bound = 32 }, .{ .regs = 110, .static = 5120, .bound = 32 }, .{ .regs = 110, .static = 5120, .bound = 32 } } },
     .{ .name = "inkling2_modelopt tf_ink2moe_prompt_w13_act", .usage = .{ .{ .regs = 157, .static = 34816, .bound = 128 }, .{ .regs = 162, .static = 34816, .bound = 128 }, .{ .regs = 162, .static = 34816, .bound = 128 }, .{ .regs = 225, .static = 34816, .bound = 128 }, .{ .regs = 225, .static = 34816, .bound = 128 } } },
 };

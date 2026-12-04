@@ -505,18 +505,27 @@ __device__ __forceinline__ void qkvRows(const uint16_t* __restrict__ uq, const u
 
 }  // namespace ink2l
 
-#define TF_INK2_QKV_ROWS(NAME, R)                                                                                    \
+#define TF_INK2_QKV_ROWS(NAME, R, GROUPED)                                                                                    \
     extern "C" __global__ void __launch_bounds__(32)                                                                 \
         NAME(const uint16_t* __restrict__ uq, const uint16_t* __restrict__ uk, const uint16_t* __restrict__ uv,     \
              const uint16_t* __restrict__ wq, const uint16_t* __restrict__ wk, const uint16_t* __restrict__ wv,     \
              uint16_t* __restrict__ raw_q, uint16_t* __restrict__ raw_k, uint16_t* __restrict__ raw_v, int rows,     \
              int c, int q_width, int kv_width) {                                                                     \
-        ink2l::qkvRows<R>(uq, uk, uv, wq, wk, wv, raw_q, raw_k, raw_v, rows, c, q_width, kv_width);                 \
+        const int start = GROUPED ? static_cast<int>(blockIdx.z) * R : 0;                                           \
+        if (GROUPED && start >= rows) return;                                                                       \
+        const size_t off = static_cast<size_t>(start) * c;                                                          \
+        ink2l::qkvRows<R>(uq + off, uk + off, uv + off, wq, wk, wv,                                                 \
+                          raw_q + static_cast<size_t>(start) * q_width,                                             \
+                          raw_k + static_cast<size_t>(start) * kv_width,                                            \
+                          raw_v + static_cast<size_t>(start) * kv_width,                                            \
+                          GROUPED ? min(rows - start, R) : rows, c, q_width, kv_width);                             \
     }
 // Names spelled out for the kernel_symbols test: tf_ink2_loop_qkv_rows1 tf_ink2_loop_qkv_rows4 tf_ink2_loop_qkv_rows16
-TF_INK2_QKV_ROWS(tf_ink2_loop_qkv_rows1, 1)
-TF_INK2_QKV_ROWS(tf_ink2_loop_qkv_rows4, 4)
-TF_INK2_QKV_ROWS(tf_ink2_loop_qkv_rows16, 16)
+TF_INK2_QKV_ROWS(tf_ink2_loop_qkv_rows1, 1, false)
+TF_INK2_QKV_ROWS(tf_ink2_loop_qkv_rows4, 4, false)
+TF_INK2_QKV_ROWS(tf_ink2_loop_qkv_rows16, 16, false)
+TF_INK2_QKV_ROWS(tf_ink2_loop_qkv_group1, 1, true)
+TF_INK2_QKV_ROWS(tf_ink2_loop_qkv_group4, 4, true)
 
 // Prompt QKV, rows > 128, c % 32 == 0: 128x64 tiles, a thread 8 rows x 4 outputs, each one fmaf chain over k in order
 extern "C" __global__ void __launch_bounds__(256)
