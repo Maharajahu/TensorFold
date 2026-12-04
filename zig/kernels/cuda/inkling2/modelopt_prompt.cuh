@@ -93,10 +93,11 @@ __device__ __forceinline__ uint4 decode_p(const Weight& w, const Raw& r, float o
   return o;
 }
 
+template <bool Activate = false>
 __device__ __forceinline__ void body_prompt(const __nv_bfloat16* __restrict__ X, int x_stride, int slots, Weight w,
                                             int KG, int NB, const int* __restrict__ items,
                                             const int* __restrict__ item_count, const int* __restrict__ members,
-                                            void* __restrict__ out, int N, int skip) {
+                                            void* __restrict__ out, int N, int skip, float gate_cap = 0.f, float up_cap = 0.f) {
   constexpr int RT = 4;
   const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, gq = lane >> 2, t = lane & 3;
   const int nb4 = (NB + 3) / 4, units = __ldg(item_count) * nb4;
@@ -194,10 +195,24 @@ __device__ __forceinline__ void body_prompt(const __nv_bfloat16* __restrict__ X,
       }
       tf_common::cp_wait<0>();
       __syncthreads();
-      if (live)
+      if (!live) continue;
 #pragma unroll
-        for (int r = 0; r < RT; ++r)
+      for (int r = 0; r < RT; ++r) {
+        if constexpr (!Activate) {
           epilogue<3, 1, RT>(acc, r, out, N, cb * COLS + 2 * t, pr[r][0], pr[r][1], v[r][0], v[r][1], 0.f);
+        } else {
+#pragma unroll
+          for (int h = 0; h < 2; ++h) {
+            if (!v[r][h]) continue;
+            auto* row = reinterpret_cast<__nv_bfloat16*>(out) + (size_t)pr[r][h] * N;
+#pragma unroll
+            for (int j = 0; j < NTW; ++j) {
+              const auto pair = __floats2bfloat162_rn(acc[0][r][j][2 * h], acc[0][r][j][2 * h + 1]);
+              row[(cb * COLS + 2 * t + 8 * j) / 2] = capped_act(pair.x, pair.y, gate_cap, up_cap);
+            }
+          }
+        }
+      }
     }
   }
 }

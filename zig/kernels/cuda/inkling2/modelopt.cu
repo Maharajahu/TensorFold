@@ -275,17 +275,20 @@ __device__ __forceinline__ void body(const __nv_bfloat16* __restrict__ X, int x_
   }
 }
 
-__device__ __forceinline__ void act(const __nv_bfloat16* __restrict__ gate, const __nv_bfloat16* __restrict__ up,
-                                    __nv_bfloat16* __restrict__ out, int n, float gate_cap, float up_cap) {
-  const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i >= n) return;
-  const float raw = __bfloat162float(gate[i]);
+__device__ __forceinline__ __nv_bfloat16 capped_act(__nv_bfloat16 gate, __nv_bfloat16 up, float gate_cap, float up_cap) {
+  const float raw = __bfloat162float(gate);
   const float g = gate_cap * tanhf(raw / gate_cap);
-  const float u = up_cap * tanhf(__bfloat162float(up[i]) / up_cap);
+  const float u = up_cap * tanhf(__bfloat162float(up) / up_cap);
   // σ(raw) is its own FP32 rounding before the two left-to-right products (§6.4).
   const float sigmoid = 1.f / (1.f + expf(-raw));
   const float a = g * sigmoid * u;
-  out[i] = __float2bfloat16_rn(a);
+  return __float2bfloat16_rn(a);
+}
+
+__device__ __forceinline__ void act(const __nv_bfloat16* __restrict__ gate, const __nv_bfloat16* __restrict__ up,
+                                    __nv_bfloat16* __restrict__ out, int n, float gate_cap, float up_cap) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < n) out[i] = capped_act(gate[i], up[i], gate_cap, up_cap);
 }
 
 __device__ __forceinline__ void combine(const int32_t* __restrict__ pick, const float* __restrict__ wts,
@@ -410,6 +413,12 @@ extern "C" __global__ void __launch_bounds__(128) tf_ink2moe_prompt_up(const __n
     int x_stride, int slots, ink2o::Weight w, int KG, int NB, const int* __restrict__ items,
     const int* __restrict__ item_count, const int* __restrict__ members, void* __restrict__ out, int N, int skip) {
   ink2o::body_prompt(X, x_stride, slots, w, KG, NB, items, item_count, members, out, N, skip);
+}
+extern "C" __global__ void __launch_bounds__(128) tf_ink2moe_prompt_w13_act(const __nv_bfloat16* __restrict__ X,
+    int stride, int slots, ink2o::Weight w, int kg, int nb, const int* __restrict__ items,
+    const int* __restrict__ count, const int* __restrict__ members, void* __restrict__ out,
+    int mid, int skip, float gate_cap, float up_cap) {
+  ink2o::body_prompt<true>(X, stride, slots, w, kg, nb, items, count, members, out, mid, skip, gate_cap, up_cap);
 }
 extern "C" __global__ void __launch_bounds__(256) tf_ink2moe_act(const __nv_bfloat16* g, const __nv_bfloat16* u, __nv_bfloat16* o, int n, float gc, float uc) {
   ink2o::act(g, u, o, n, gc, uc);
