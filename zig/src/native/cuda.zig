@@ -166,10 +166,17 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     const targets: refusals.Targets = .{ .built_sm = cuda.kernels.built_sm, .sms = cuda.kernels.target_sms };
     if (try refusals.sm110Startup(a, io, o, moss_image, targets, cuda_device.selectedCapability, problem)) return null;
     if (moss_image) return @import("moss_image_host.zig").open(a, gpa, io, o, problem);
-    if (refusals.backend(o)) |why| {
+    const bf = @import("blackfury_inkling/cuda_host.zig");
+    const use_blackfury = bf.supported and std.mem.eql(u8, o.model_type, bf.model_type) and
+        std.mem.eql(u8, platform.getenv("BF_INKLING_RELEASE_ROUTE") orelse "", "1");
+    var common = o;
+    // The release adapter validates its own DFlash2 depth against its seven trained masks.
+    if (use_blackfury) common.mtp_drafts = null;
+    if (refusals.backend(common)) |why| {
         problem.* = why;
         return null;
     }
+    if (use_blackfury) return bf.open(a, gpa, io, o, problem);
     if (std.mem.eql(u8, o.model_type, "qwen3")) return @import("cuda_qwen3.zig").open(a, gpa, io, o, problem, budget, windows);
     switch (try open_family.special(a, gpa, io, o, problem)) {
         .not_mine => {},

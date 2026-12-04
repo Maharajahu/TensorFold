@@ -74,7 +74,7 @@ pub const DraftRequest = struct {
     plan: ?*const @import("proposal_head.zig").Plan = null,
     ranks: bool = false, // also keep each chained level's best tokens (alternatives(), for grafts)
     pub fn heldDepth(r: DraftRequest, b: Backend) u32 {
-        return if (b.proposals()) r.stream.proposal_depth orelse r.depth else r.depth;
+        return if (b.variableDraftDepth()) r.stream.proposal_depth orelse r.depth else r.depth;
     }
 };
 
@@ -127,6 +127,7 @@ pub const Backend = struct {
         keep: *const fn (ptr: *anyopaque, windows: []const Window, paths: []const []const u32) anyerror!void,
         /// Absorb kept rows and hold drafts for the next round (one batch for a shared round).
         draft: *const fn (ptr: *anyopaque, requests: []const DraftRequest) anyerror!void,
+        variable_draft_depth: bool = false,
         draft_capacity: ?*const fn (*anyopaque, *Stream) u32 = null, // current per-stream proposal capacity
         proposal_draft: ?*const fn (*anyopaque, []const DraftRequest) anyerror!void = null,
         clear_proposals: ?*const fn (*anyopaque, *Stream) void = null,
@@ -202,6 +203,9 @@ pub const Backend = struct {
     }
     pub fn observed(b: Backend, paths: []const []const u32) void {
         if (b.round_observer) |observer| observer.done(observer.ptr, paths);
+    }
+    pub fn variableDraftDepth(b: Backend) bool {
+        return b.vtable.variable_draft_depth or b.proposals();
     }
     pub fn proposals(b: Backend) bool {
         return if (b.proposal_head) |service| service.mode != .legacy else false;

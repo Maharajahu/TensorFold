@@ -1,5 +1,7 @@
 //! Depth policy and shared draft prices supplied by a model.
 pub const Constants = struct {
+    graph_startup_rounds: u8 = 0,
+    fixed_probe_depth: bool = false,
     fixed_draft_block: bool = false, // draft work is fixed across positive depths
     shared_step_ms: ?f64 = null, // a shared round's head step, when it differs from the lone price
 

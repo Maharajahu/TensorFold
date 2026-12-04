@@ -199,6 +199,7 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     @import("dsv41_serve.zig").install(b, target, optimize, cuda, nvcc != null or prebuilt != null);
     @import("hy4_cuda.zig").install(b, target, optimize, cuda, mods.core);
     _ = nativeServer(b, target, optimize, cuda, mods.core, mods.lanes, mods.nemotron, mods.heat, mods.qwen35, mods.qwen_vision, mods.tokenizer, mods.living, build_options, true, strip);
+    @import("inkling_blackfury.zig").install(b, target, nvcc, &b.top_level_steps.get("native").?.step);
     // a kernel-less server runs nothing: every model open returns error.BuiltWithoutKernels
     if (prebuilt == null and (nvcc == null or !catalog.anyImage(&kernels, sms))) {
         b.top_level_steps.get("native").?.step.dependOn(&b.addFail(if (nvcc == null)

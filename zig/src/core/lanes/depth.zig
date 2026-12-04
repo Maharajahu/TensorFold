@@ -54,6 +54,7 @@ pub const Overhead = struct { streams: u32, ms: f64, head: f64 = 0.0 };
 
 pub const Rule = struct {
     pub const copyRows = @import("copy_rule.zig").rows;
+    first_window_visits: [8]u8 = @splat(0),
     gpa: Allocator,
     k: Constants = .{},
     prior: []const f64,
@@ -125,6 +126,15 @@ pub const Rule = struct {
 
     /// A stream's first round carries the prefill-to-decode switch: its time stays out of the costs.
     pub fn observeCost(r: *Rule, drafts: i64, ms: f64, initializing: bool, who: ?Who) !void {
+        // Inkling's first call warms cuBLAS and its second instantiates this graph width.
+        // Both still count in request latency. Price later windows from their replay times.
+        if (r.k.graph_startup_rounds != 0 and drafts > 0 and drafts < r.first_window_visits.len) {
+            const count = &r.first_window_visits[@intCast(drafts)];
+            if (count.* < r.k.graph_startup_rounds) {
+                count.* += 1;
+                return;
+            }
+        }
         if (drafts < 0 or (drafts == 0 and !r.plain_guard) or initializing) return;
         const table = try r.costs(who);
         try r.blend(table, drafts, ms);
@@ -166,6 +176,7 @@ pub const Rule = struct {
     pub fn depth(r: *Rule, who: Who) !i64 {
         const most = @min(@as(i64, r.most_drafts), @max(1, who.draft_room - 1));
         if (most <= 0) return 0;
+        if (r.k.fixed_probe_depth) return most;
         if (r.confidence_floor != null and !who.sampled and !r.k.floor_rates) return most;
         const p = try r.rates(who);
         if (r.family_costs.empty()) {
