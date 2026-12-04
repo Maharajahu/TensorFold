@@ -34,6 +34,7 @@ pub const Kernels = struct {
     qkv_prompt_fn: cuda.Function, // prompt QKV past a decode round's 128 rows
     qkv_rows_fns: [3]cuda.Function, // decode QKV for at most 1, 4 and 16 rows
     round_bf16_fn: cuda.Function,
+    qkv_group_fns: ?[2]cuda.Function = null,
 
     pub fn load(d: *const cuda.Driver) !Kernels {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
@@ -41,6 +42,10 @@ pub const Kernels = struct {
         errdefer mod.unload();
         return .{
             .mod = mod,
+            .qkv_group_fns = if (try d.currentCapability() == 120) .{
+                try mod.function("tf_ink2_loop_qkv_group1"),
+                try mod.function("tf_ink2_loop_qkv_group4"),
+            } else null,
             .ar_fn = try mod.function("tf_ink2_loop_ar"),
             .messages_fn = try mod.function("tf_ink2_loop_messages"),
             .gate_down_fn = try mod.function("tf_ink2_loop_gate_down"),
@@ -241,6 +246,11 @@ fn qkvForm(rows: usize, c: usize, at: [9]u64) QkvForm {
 /// The QKV kernels: 16x16 tiles, decode's warps (rows <= 16), the prompt's 128x64 tiles (rows > 128); one sum order.
 const QkvForm = enum { tiles, decode, prompt };
 
+// More independent row groups fill the GPU on a short verify without splitting any dot product.
+fn qkvDecodeRows(rows: usize) usize {
+    return if (rows <= 8) 1 else 4;
+}
+
 fn qkvLaunch(k: *const Kernels, s: cuda.Stream, at: [9]u64, rows: usize, c: usize, q_width: usize, kv_width: usize, form: QkvForm) !void {
     if (rows == 0 or c == 0 or q_width == 0 or kv_width == 0) return error.Inkling2LoopQkvShape;
     var a: cuda.Args = .{};
@@ -248,6 +258,12 @@ fn qkvLaunch(k: *const Kernels, s: cuda.Stream, at: [9]u64, rows: usize, c: usiz
     for ([_]i32{ int(rows), int(c), int(q_width), int(kv_width) }) |v| a.add(v);
     const widest = @max(q_width, kv_width);
     if (form == .decode) { // a warp 32 outputs, the same sums in the same order
+        if (rows > 1 and c == 2304 and q_width == 3072 and kv_width == 1024) {
+            if (k.qkv_group_fns) |groups| {
+                const group = qkvDecodeRows(rows);
+                return go(groups[if (group == 1) 0 else 1], s, .{ .x = @intCast((widest + 31) / 32), .y = 3, .z = @intCast((rows + group - 1) / group) }, 32, &a);
+            }
+        }
         const f = k.qkv_rows_fns[if (rows == 1) 0 else if (rows <= 4) 1 else 2];
         return go(f, s, .{ .x = @intCast((widest + 31) / 32), .y = 3 }, 32, &a);
     }
@@ -276,6 +292,15 @@ test "loop math argument ABI and message role offsets" {
         const at = base + role * c;
         const queries = @as(usize, 2 * j + @as(usize, @intFromBool(i == 2 or i == 3))) * c;
         try std.testing.expect(at >= base and queries < 24 * c);
+    }
+}
+
+test "Mini QKV decode groups cover every short and partial verify" {
+    for (1..17) |rows| {
+        const grouped = qkvDecodeRows(rows);
+        try std.testing.expectEqual(@as(usize, if (rows <= 8) 1 else 4), grouped);
+        const blocks = (rows + grouped - 1) / grouped;
+        try std.testing.expect((blocks - 1) * grouped < rows and blocks * grouped >= rows);
     }
 }
 
