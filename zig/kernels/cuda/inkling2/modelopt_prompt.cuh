@@ -93,11 +93,12 @@ __device__ __forceinline__ uint4 decode_p(const Weight& w, const Raw& r, float o
   return o;
 }
 
-template <bool Activate = false>
+template <bool Activate = false, bool Packed = false>
 __device__ __forceinline__ void body_prompt(const __nv_bfloat16* __restrict__ X, int x_stride, int slots, Weight w,
                                             int KG, int NB, const int* __restrict__ items,
                                             const int* __restrict__ item_count, const int* __restrict__ members,
-                                            void* __restrict__ out, int N, int skip, float gate_cap = 0.f, float up_cap = 0.f) {
+                                            void* __restrict__ out, int N, int skip, float gate_cap = 0.f, float up_cap = 0.f,
+                                            const uint4* table = nullptr) {
   constexpr int RT = 4;
   const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, gq = lane >> 2, t = lane & 3;
   const int nb4 = (NB + 3) / 4, units = __ldg(item_count) * nb4;
@@ -111,7 +112,7 @@ __device__ __forceinline__ void body_prompt(const __nv_bfloat16* __restrict__ X,
     const bool live = cb < NB;
     const int e = __ldg(items + 3 * it), first = __ldg(items + 3 * it + 1), cnt = __ldg(items + 3 * it + 2);
     if (e == skip) continue;
-    const float outer = outer_of(w, e);
+    const float outer = Packed ? 0.f : outer_of(w, e);
     for (int r0 = 0; r0 < cnt; r0 += 16 * RT) {
       const __nv_bfloat16* src[2];
       bool rd[2];
@@ -151,8 +152,8 @@ __device__ __forceinline__ void body_prompt(const __nv_bfloat16* __restrict__ X,
       for (int r = 0; r < RT; ++r)
 #pragma unroll
         for (int j = 0; j < NTW; ++j) acc[0][r][j][0] = acc[0][r][j][1] = acc[0][r][j][2] = acc[0][r][j][3] = 0.f;
-      uint2 sc = live ? tile_scales(w, e, cb, 0, KG < tw ? KG : tw, lane) : make_uint2(0u, 0u);
-      if (live) tile_codes(w, e, cb, 0, KG < tw ? KG : tw, lane, wc[warp][0]);
+      uint2 sc = (!Packed && live) ? tile_scales(w, e, cb, 0, KG < tw ? KG : tw, lane) : make_uint2(0u, 0u);
+      if (!Packed && live) tile_codes(w, e, cb, 0, KG < tw ? KG : tw, lane, wc[warp][0]);
 #pragma unroll
       for (int s = 0; s < kXStages - 1; ++s) {
         if (s < KG) stage(s);
@@ -163,7 +164,7 @@ __device__ __forceinline__ void body_prompt(const __nv_bfloat16* __restrict__ X,
         tf_common::cp_wait<kXStages - 2>();
         __syncthreads();
         if (g + kXStages - 1 < KG) stage(g + kXStages - 1);
-        if (live && gg == 0) {
+        if (!Packed && live && gg == 0) {
           const int g1 = g + tw;
           if (g1 < KG) tile_codes(w, e, cb, g1, KG - g1 < tw ? KG - g1 : tw, lane, wc[warp][(tile + 1) & 1]);
           reinterpret_cast<uint2*>(wsc[warp][tile & 1])[lane] = sc;
@@ -175,8 +176,19 @@ __device__ __forceinline__ void body_prompt(const __nv_bfloat16* __restrict__ X,
         const uint8_t* xb0 = xs[g % kXStages];
         uint4 ww[NTW];
 #pragma unroll
-        for (int j = 0; j < NTW; ++j)
-          ww[j] = decode_p(w, staged_prompt(w, wc[warp][tile & 1], wsc[warp][tile & 1], gg, lane, j), outer);
+        for (int j = 0; j < NTW; ++j) {
+          if constexpr (Packed) {
+            const size_t step = ((size_t(e) * (w.N / 8) + cb * NTW + j) * KG + g);
+            const uint32_t bits = __ldg(reinterpret_cast<const uint32_t*>(w.codes) + step * 32 + lane);
+            const uint16_t scales = __ldg(reinterpret_cast<const uint16_t*>(w.scales) + step * 8 + gq);
+            const uint4 low = __ldg(table + size_t(e) * 256 + (scales & 255));
+            const uint4 high = __ldg(table + size_t(e) * 256 + (scales >> 8));
+            ww[j] = make_uint4(packed_experts::lookup_pair(low, bits), packed_experts::lookup_pair(low, bits >> 8),
+                               packed_experts::lookup_pair(high, bits >> 16), packed_experts::lookup_pair(high, bits >> 24));
+          } else {
+            ww[j] = decode_p(w, staged_prompt(w, wc[warp][tile & 1], wsc[warp][tile & 1], gg, lane, j), outer);
+          }
+        }
 #pragma unroll
         for (int r = 0; r < RT; ++r) {
           uint2 xa[2], xb[2];

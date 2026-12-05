@@ -127,6 +127,9 @@ const Lane = struct {
     end: u64 = 0,
     held: [cfg.block_size - 1]u32 = @splat(0),
     held_len: u32 = 0,
+    extension: [8]u32 = undefined,
+    extension_len: usize = 0,
+    lookup: ?lanes.SuffixLookup = null,
 
     fn init(d: *const cuda.Driver) !Lane {
         var l: Lane = undefined;
@@ -138,6 +141,8 @@ const Lane = struct {
         l.from = 0;
         l.end = 0;
         l.held_len = 0;
+        l.lookup = null;
+        l.extension_len = 0;
         for (0..cfg.layers_n) |i| {
             l.k[i] = try cuda.DeviceBuffer.alloc(d, cfg.ring_size * cfg.kv_width * 2);
             errdefer l.k[i].free();
@@ -149,6 +154,7 @@ const Lane = struct {
     }
 
     fn deinit(l: *Lane) void {
+        if (l.lookup) |*index| index.deinit();
         for (0..cfg.layers_n) |i| {
             l.k[i].free();
             l.v[i].free();
@@ -157,9 +163,42 @@ const Lane = struct {
     }
 
     fn reset(l: *Lane) void {
+        if (l.lookup) |*index| index.deinit();
+        l.lookup = null;
+        l.extension_len = 0;
         l.from = 0;
         l.end = 0;
         l.held_len = 0;
+    }
+};
+
+// Only the proposal model uses these tensor-core products. The target verifier
+// makes every emitted-token decision with its original reductions.
+const ProposalProducts = struct {
+    library: cuda.cublaslt.Library,
+    plans: std.AutoHashMapUnmanaged([3]usize, ?cuda.cublaslt.Linear) = .empty,
+
+    fn deinit(self: *ProposalProducts, gpa: std.mem.Allocator) void {
+        var it = self.plans.valueIterator();
+        while (it.next()) |plan| if (plan.*) |*active| active.deinit();
+        self.plans.deinit(gpa);
+        self.library.close();
+    }
+
+    fn run(self: *ProposalProducts, gpa: std.mem.Allocator, s: cuda.Stream, x: u64, w: u64, y: u64, rows: usize, n: usize, k: usize) !bool {
+        const entry = try self.plans.getOrPut(gpa, .{ rows, n, k });
+        if (!entry.found_existing) {
+            errdefer _ = self.plans.remove(.{ rows, n, k });
+            entry.value_ptr.* = cuda.cublaslt.Linear.init(&self.library, rows, n, k, .bf16, 0) catch |err| switch (err) {
+                error.NoAlgorithm => null,
+                else => return err,
+            };
+        }
+        if (entry.value_ptr.*) |*plan| {
+            try plan.run(x, w, y, 0, 0, s.handle);
+            return true;
+        }
+        return false;
     }
 };
 
@@ -185,6 +224,7 @@ pub const Drafter = struct {
     used: [engine.max_slots]bool = @splat(false),
     reserved: usize = 0,
     step_ms: f64 = 0,
+    products: ?ProposalProducts = null,
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, target: *const engine.Model, target_kernels: *const engine.Kernels, s: cuda.Stream, dir: []const u8) !*Drafter {
         const c = try cfg.readConfig(gpa, io, dir, &target.w.c);
@@ -200,11 +240,21 @@ pub const Drafter = struct {
         const d = try gpa.create(Drafter);
         errdefer gpa.destroy(d);
         d.* = .{ .gpa = gpa, .target = target, .target_kernels = target_kernels, .s = s, .config = c, .loaded = loaded, .kernels = kernels, .scratch = scratch };
+        // The optional library is already supported by the CUDA runtime. A driver-only install
+        // keeps the original proposal path. Plans use no additional device workspace.
+        if (try target.d.currentCapability() == 120) {
+            const library: ?cuda.cublaslt.Library = cuda.cublaslt.Library.open() catch |err| switch (err) {
+                error.CublasLtUnavailable, error.LibraryUnavailable, error.MissingSymbol => null,
+                else => return err,
+            };
+            if (library) |loaded_library| d.products = .{ .library = loaded_library };
+        }
+        errdefer if (d.products) |*products| products.deinit(gpa);
         errdefer d.contexts.deinit(gpa);
         try d.reserve(1);
         errdefer for (&d.lanes) |*lane| if (lane.*) |*l| l.deinit();
         try d.warm();
-        std.log.info("inkling2 CUDA DFlash2: loaded {s} (block={d}, top_k={d}, block_ms={d:.2})", .{ dir, c.block, c.top_k, d.step_ms * 7.0 });
+        std.log.info("inkling2 CUDA DFlash2: loaded {s} (block={d}, top_k={d}, block_ms={d:.2}, proposal_blas={})", .{ dir, c.block, c.top_k, d.step_ms * 7.0, d.products != null });
         return d;
     }
 
@@ -213,6 +263,7 @@ pub const Drafter = struct {
         for (&d.lanes) |*lane| if (lane.*) |*l| l.deinit();
         d.contexts.deinit(d.gpa);
         d.scratch.deinit();
+        if (d.products) |*products| products.deinit(d.gpa);
         d.kernels.unload();
         d.loaded.deinit();
         d.gpa.destroy(d);
@@ -244,7 +295,7 @@ pub const Drafter = struct {
     }
 
     pub fn drafter(d: *Drafter) dr.Drafter {
-        return .{ .kind = "DFlash2", .ptr = d, .vtable = &.{ .taps = tapsFn, .facts = factsFn, .open = openFn, .absorb = absorbFn, .hold = holdFn, .held = heldFn, .release = releaseFn } };
+        return .{ .kind = "DFlash2", .ptr = d, .vtable = &.{ .taps = tapsFn, .facts = factsFn, .open = openFn, .absorb = absorbFn, .hold = holdFn, .held = heldFn, .tree = extensionFn, .release = releaseFn } };
     }
 
     fn cast(ptr: *anyopaque) *Drafter {
@@ -300,6 +351,9 @@ pub const Drafter = struct {
     }
 
     fn linear(d: *Drafter, weight: u64, x: u64, out: u64, rows: usize, j: usize, width: usize) !void {
+        if (rows >= 2 and j >= 256) {
+            if (d.products) |*products| if (try products.run(d.gpa, d.s, x, weight, out, rows, j, width)) return;
+        }
         try target_ops.rowdot(&d.target_kernels.glue, d.s, x, weight, out, rows, j, width, true, false);
     }
 
@@ -343,7 +397,7 @@ pub const Drafter = struct {
         }
     }
 
-    fn encodeBlock(d: *Drafter, lane: *Lane, pending: u32, anchor: u64) !void {
+    fn encodeBlock(d: *Drafter, lane: *Lane, pending: u32, anchor: u64, coupling: ?ops.Coupling) !void {
         if (anchor > std.math.maxInt(u32) - cfg.block_size or lane.from > anchor) return error.DraftContextGap;
         const s = &d.scratch;
         var ids: [cfg.block_size]u32 = @splat(d.config.mask);
@@ -392,7 +446,7 @@ pub const Drafter = struct {
         try d.linear(d.target.w.unembed, x_draft, s.logits.ptr, draft_rows, cfg.padded_vocab, cfg.hidden);
         try d.linear(d.loaded.hidden_proj, x_draft, s.hid.ptr, draft_rows, cfg.rank, cfg.hidden);
         try ops.topk(&d.kernels, d.s, s.logits.ptr, s.tval.ptr, s.tid.ptr, draft_rows);
-        try ops.walk(&d.kernels, d.s, s.tval.ptr, s.tid.ptr, s.hid.ptr, d.loaded.pred_cb, d.loaded.succ_cb, s.seq.ptr, &d.config);
+        try ops.walk(&d.kernels, d.s, s.tval.ptr, s.tid.ptr, s.hid.ptr, d.loaded.pred_cb, d.loaded.succ_cb, s.seq.ptr, &d.config, coupling);
     }
 
     fn holdFn(ptr: *anyopaque, items: []const dr.Hold) anyerror!void {
@@ -404,14 +458,42 @@ pub const Drafter = struct {
             if (lane.end != anchor) return error.DraftContextGap;
             if (item.pending >= cfg.valid_vocab) return error.DraftToken;
             const depth: usize = @min(item.depth, cfg.block_size - 1);
-            try d.encodeBlock(lane, item.pending, anchor);
+            var coupling: ?ops.Coupling = null;
+            if (item.sampling) |rule| {
+                if (rule.temperature > 0 and rule.top_k == 0 and rule.top_p == 1 and rule.min_p == 0)
+                    coupling = .{ .seed = rule.seed, .position = @intCast(item.position), .inv_t = @floatCast(1.0 / rule.temperature) };
+            }
+            try d.encodeBlock(lane, item.pending, anchor, coupling);
             try d.s.synchronize();
             var seq: [cfg.block_size]u32 = undefined;
             try d.scratch.seq.download(0, std.mem.sliceAsBytes(&seq));
             for (seq[1..][0..depth]) |token| if (token >= cfg.valid_vocab) return error.DraftNonfinite;
             @memcpy(lane.held[0..depth], seq[1..][0..depth]);
             lane.held_len = @intCast(depth);
+            lane.extension_len = 0;
+            if (d.contexts.count() == 1 and depth == cfg.block_size - 1 and item.position > 0) {
+                const committed = item.position - 1;
+                const history = item.stream.context.items;
+                const room = item.stream.draftRoom() - 1 - @as(i64, @intCast(depth));
+                if (room <= 0 or committed < 47 or committed > history.len) continue;
+                if (lane.lookup == null) lane.lookup = try lanes.SuffixLookup.init(d.gpa, .{ .ngram = 4, .min_match = 7, .max_extension = 55 });
+                var tail: [cfg.block_size]u32 = undefined;
+                tail[0] = item.pending;
+                @memcpy(tail[1..], seq[1..]);
+                const extra = try lane.lookup.?.proposeAfter(history[0..@intCast(committed)], &tail, @min(room, 8));
+                @memcpy(lane.extension[0..extra.len], extra);
+                lane.extension_len = extra.len;
+            }
         }
+    }
+
+    // The scheduler owns the returned tokens and verifies the entire offered chain.
+    // A miss leaves the seven neural proposals untouched and costs no verification rows.
+    fn extensionFn(ptr: *anyopaque, stream: *Stream, gpa: std.mem.Allocator) anyerror!?lanes.stream.Held {
+        const lane = try cast(ptr).laneFor(stream);
+        if (lane.extension_len == 0) return null;
+        const toks = try std.mem.concat(gpa, u32, &.{ lane.held[0..lane.held_len], lane.extension[0..lane.extension_len] });
+        return .{ .count = @intCast(toks.len), .tokens = toks };
     }
 
     fn warm(d: *Drafter) !void {
@@ -419,7 +501,7 @@ pub const Drafter = struct {
         var elapsed: f64 = 0;
         for (0..3) |run| {
             const started = nowMs();
-            try d.encodeBlock(lane, 2, 0);
+            try d.encodeBlock(lane, 2, 0, null);
             try d.s.synchronize();
             if (run == 2) elapsed = nowMs() - started;
         }

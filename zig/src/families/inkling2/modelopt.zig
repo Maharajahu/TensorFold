@@ -13,6 +13,7 @@ pub const Projection = struct {
     scales: u64,
     amax: u64 = 0,
     denominator: u64 = 0,
+    fragment_table: u64 = 0,
     n: u32,
     k: u32,
 };
@@ -45,6 +46,7 @@ pub const Kernels = struct {
     decode: cuda.Function,
     prompt: cuda.Function,
     prompt_act: ?cuda.Function = null,
+    fragments: ?[4]cuda.Function = null,
     act: cuda.Function,
     combine: cuda.Function,
     resident: usize,
@@ -59,6 +61,10 @@ pub const Kernels = struct {
             .decode = decode,
             .prompt = try mod.function("tf_ink2moe_prompt_up"),
             .prompt_act = if (try d.currentCapability() == 120) try mod.function("tf_ink2moe_prompt_w13_act") else null,
+            .fragments = if (try d.currentCapability() == 120) .{
+                try mod.function("tf_ink2_frag_gate_16"), try mod.function("tf_ink2_frag_down_16"),
+                try mod.function("tf_ink2_frag_gate_prompt"), try mod.function("tf_ink2_frag_down_prompt"),
+            } else null,
             .act = try mod.function("tf_ink2moe_act"),
             .combine = try mod.function("tf_ink2moe_combine"),
             .resident = @max(1, try decode.occupancy(128, 0)) * sms,
@@ -168,7 +174,8 @@ pub fn run(k: *const Kernels, s: cuda.Stream, l: Layer, caps: experts.Caps, x: u
     const pairs = rows * slots;
     const b = layout(scratch, rows, slots, hidden, intermediate);
     const listed = rows >= 32;
-    const tile: usize = if (listed) 64 else 16;
+    const packed_weights = l.w13.fragment_table != 0;
+    const tile: usize = if (if (packed_weights) rows >= 512 else listed) 64 else 16;
     const item_bound = (pairs + tile - 1) / tile + @min(pairs, @as(usize, l.experts));
 
     var g: cuda.Args = .{};
@@ -176,6 +183,20 @@ pub fn run(k: *const Kernels, s: cuda.Stream, l: Layer, caps: experts.Caps, x: u
     for ([_]usize{ rows, slots, l.experts, tile }) |v| g.add(i32d(v));
     try cuda.launch.launch(k.plan, .{ .grid = .{ .x = 1, .y = 1, .z = 1 }, .block = .{ .x = 32 } }, s, &g);
 
+    if (packed_weights) {
+        const f = k.fragments orelse return error.FragmentKernelsMissing;
+        const offset: usize = if (tile == 64) 2 else 0;
+        for ([_]Projection{ l.w13, l.w2 }, 0..) |p, i| {
+            var a: cuda.Args = .{};
+            for ([_]u64{ if (i == 0) x else b.act, p.codes, p.scales, p.fragment_table, b.items, b.item_count, b.members, if (i == 0) b.act else b.down }) |v| a.add(v);
+            for ([_]usize{ p.n, p.k, if (i == 0) x_stride else intermediate, slots }) |v| a.add(i32d(v));
+            a.add(caps.gate);
+            a.add(caps.up);
+            const blocks = if (tile == 64) item_bound * ((p.n / 32 + 3) / 4) else (item_bound * (p.n / 8) + 3) / 4;
+            try cuda.launch.launch(f[offset + i], .{ .grid = .{ .x = @intCast(blocks) }, .block = .{ .x = 128 } }, s, &a);
+        }
+        return combine(k, s, pick, weights, b.down, out, rows, hidden, slots, l.experts);
+    }
     const fn_ = if (listed) k.prompt else k.decode;
     if (if (listed) k.prompt_act else null) |paired| {
         const nb = @divExact(l.w13.n, 32);
@@ -483,4 +504,66 @@ const FragmentHostProbe = struct {
 
 test "one token: m16n8k16 fragment pipeline matches independent BF16 dequantization" {
     try FragmentHostProbe.check();
+}
+
+/// Convert the Mini NVFP4 weight bytes once, before CUDA graphs or model streams can see the layer.
+pub fn prepareFragmentWeights(d: *const cuda.Driver, w: anytype) !void {
+    var count: usize = 0;
+    for (w.layers) |l| {
+        if (l.experts.format == .nvfp4 and l.experts.experts == 128 and l.experts.w13.n == 2304 and
+            l.experts.w13.k == 2304 and l.experts.w2.n == 2304 and l.experts.w2.k == 1152) count += 1;
+    }
+    if (count == 0 or try d.currentCapability() != 120) return;
+    const table_bytes = 128 * 256 * 16;
+    // Fall back to the original layout if temporary or permanent storage cannot fit; no bytes changed yet.
+    var scratch = cuda.DeviceBuffer.alloc(d, 8 * 2304 * 2304 * 9 / 16) catch |err| switch (err) {
+        error.OutOfDeviceMemory => return,
+        else => return err,
+    };
+    defer scratch.free();
+    var tables = cuda.DeviceBuffer.alloc(d, count * 2 * table_bytes) catch |err| switch (err) {
+        error.OutOfDeviceMemory => return,
+        else => return err,
+    };
+    w.buffers.append(w.gpa, tables) catch |err| {
+        tables.free();
+        return err;
+    };
+    w.bytes += tables.len;
+    var mod = try cuda.Module.load(d, cuda.kernels.inkling2_modelopt);
+    defer mod.unload();
+    const pack = try mod.function("tf_ink2_pack_frag");
+    const lut = try mod.function("tf_ink2_frag_lut");
+    var stream = try cuda.Stream.init(d, true);
+    defer stream.deinit();
+    var next = tables.ptr;
+    for (w.layers) |*l| {
+        const e = &l.experts;
+        if (!(e.format == .nvfp4 and e.experts == 128 and e.w13.n == 2304 and e.w13.k == 2304 and e.w2.n == 2304 and e.w2.k == 1152)) continue;
+        for ([_]*Projection{ &e.w13, &e.w2 }) |p| {
+            var la: cuda.Args = .{};
+            for ([_]u64{ p.amax, p.denominator, next }) |v| la.add(v);
+            la.add(i32d(e.experts));
+            try cuda.launch.launch(lut, .{ .grid = .{ .x = e.experts }, .block = .{ .x = 256 } }, stream, &la);
+            const codes: usize = @as(usize, p.n) * p.k / 2;
+            const scales: usize = codes / 8;
+            const temp_scales = scratch.ptr + 8 * codes;
+            var first: usize = 0;
+            while (first < e.experts) : (first += 8) {
+                const co = p.codes + first * codes;
+                const sc = p.scales + first * scales;
+                var pa: cuda.Args = .{};
+                for ([_]u64{ co, sc, scratch.ptr, temp_scales }) |v| pa.add(v);
+                pa.add(i32d(p.n));
+                pa.add(i32d(p.k));
+                pa.add(@as(i32, 8));
+                try cuda.launch.launch(pack, .{ .grid = .{ .x = @intCast((codes * 2 + 255) / 256) }, .block = .{ .x = 256 } }, stream, &pa);
+                try d.check(d.api.cuMemcpyDtoDAsync_v2(co, scratch.ptr, codes * 8, stream.handle), "pack expert weights");
+                try d.check(d.api.cuMemcpyDtoDAsync_v2(sc, temp_scales, scales * 8, stream.handle), "pack expert scales");
+            }
+            p.fragment_table = next;
+            next += table_bytes;
+        }
+    }
+    try stream.synchronize();
 }

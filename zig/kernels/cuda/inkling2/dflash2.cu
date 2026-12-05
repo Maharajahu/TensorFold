@@ -341,9 +341,17 @@ extern "C" __global__ void __launch_bounds__(256) tf_ink2_df2_topk16(
   }
 }
 
-extern "C" __global__ void __launch_bounds__(256) tf_ink2_df2_walk(
+#include "race_uniform.cuh"
+
+template<bool coupled>
+__device__ __forceinline__ void proposal_walk(
     const float* __restrict__ uv, const uint32_t* __restrict__ ui, const uint16_t* __restrict__ h,
-    const uint16_t* __restrict__ A, const uint16_t* __restrict__ B, WalkArgs a, uint32_t* __restrict__ seq) {
+    const uint16_t* __restrict__ A, const uint16_t* __restrict__ B, WalkArgs a, uint32_t* __restrict__ seq, uint64_t seed, uint32_t position,float inv_t) {
+  __shared__ float noise[8*TOPK];
+  if constexpr(coupled) {
+    for(unsigned i=threadIdx.x;i<a.slots*a.top;i+=blockDim.x)
+      noise[i]=-logf(-logf(ink2r::race_uniform(seed,position+i/a.top,ui[i])));
+  }
   __shared__ float part[8][TOPK];
   __shared__ uint32_t prev;
   const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
@@ -371,6 +379,7 @@ extern "C" __global__ void __launch_bounds__(256) tf_ink2_df2_walk(
         float s = uv[e * a.top + c];
         for (uint32_t k = 0; k < a.rank / 32; ++k) s += part[k][c];
         if (a.softcap > 0.f) s = a.softcap * tanhf(s / a.softcap);
+        if constexpr(coupled) s=s*inv_t+noise[e*a.top+c];
         if (isfinite(s) && s > best) { best = s; best_id = cand; }
       }
       prev = best_id;
@@ -378,4 +387,16 @@ extern "C" __global__ void __launch_bounds__(256) tf_ink2_df2_walk(
     }
     __syncthreads();
   }
+}
+
+extern "C" __global__ void __launch_bounds__(256) tf_ink2_df2_walk(
+    const float* __restrict__ uv, const uint32_t* __restrict__ ui, const uint16_t* __restrict__ h,
+    const uint16_t* __restrict__ A, const uint16_t* __restrict__ B, WalkArgs a, uint32_t* __restrict__ seq) {
+  proposal_walk<false>(uv,ui,h,A,B,a,seq,0,0,0);
+}
+
+extern "C" __global__ void __launch_bounds__(256) tf_ink2_df2_coupled_walk(
+    const float* __restrict__ uv, const uint32_t* __restrict__ ui, const uint16_t* __restrict__ h,
+    const uint16_t* __restrict__ A, const uint16_t* __restrict__ B, WalkArgs a, uint32_t* __restrict__ seq, uint64_t seed,uint32_t position,float inv_t) {
+  proposal_walk<true>(uv,ui,h,A,B,a,seq,seed,position,inv_t);
 }

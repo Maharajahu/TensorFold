@@ -145,6 +145,45 @@ extern "C" __global__ void __launch_bounds__(256) tf_ink2_rowdot(const uint16_t*
         static_cast<float*>(out)[row * J + j] = s;
 }
 
+
+// A verification window or draft block reuses one weight row across up to eight
+// independent reductions. Column and shuffle order exactly match tf_ink2_rowdot.
+template<int R>
+__device__ __forceinline__ void verifyDots(const uint16_t* x,const uint16_t* w,void* out,
+        int rows,int channels,int depth,int bf16_out) {
+    const int lane=threadIdx.x&31;
+    const int j=blockIdx.x*8+(threadIdx.x>>5);
+    if(j>=channels)return;
+    const int first=blockIdx.y*R;
+    float sum[R]={};
+    const uint16_t* input[R];
+    #pragma unroll
+    for(int r=0;r<R;r++)input[r]=x+size_t(min(first+r,rows-1))*depth;
+    const uint16_t* weight=w+size_t(j)*depth;
+    for(int c=lane;c<depth;c+=32){
+        const float v=bf(weight[c]);
+        #pragma unroll
+        for(int r=0;r<R;r++)sum[r]=__fmaf_rn(bf(input[r][c]),v,sum[r]);
+    }
+    #pragma unroll
+    for(int r=0;r<R;r++){
+        const float v=warpSum(sum[r]);
+        if(lane==0&&first+r<rows){
+            const size_t i=size_t(first+r)*channels+j;
+            if(bf16_out)static_cast<uint16_t*>(out)[i]=tobf(v);
+            else static_cast<float*>(out)[i]=v;
+        }
+    }
+}
+#define INK2_VERIFY_DOTS(N) \
+extern "C" __global__ void __launch_bounds__(256) tf_ink2_verify_dots_##N( \
+        const uint16_t* x,const uint16_t* w,void* out,int rows,int channels,int depth,int bf16_out) { \
+    verifyDots<N>(x,w,out,rows,channels,depth,bf16_out); \
+}
+INK2_VERIFY_DOTS(4)
+INK2_VERIFY_DOTS(8)
+#undef INK2_VERIFY_DOTS
+
 // Router picks per row: top-K of score + bias (ties to the lower id), weights score / sum(scores) * scale (fp32).
 extern "C" __global__ void __launch_bounds__(512) tf_ink2_topk(const float* __restrict__ scores, const float* __restrict__ bias,
                                                               int* __restrict__ pick, float* __restrict__ wts, int E, int K,
@@ -343,26 +382,7 @@ extern "C" __global__ void __launch_bounds__(1024) tf_ink2_top1(const float* __r
     }
 }
 
-namespace ink2r {
-
-// sample.cu's keys, unchanged: a draft raced with them lands on the token a keyed draw at that position would take
-__device__ __forceinline__ unsigned long long mix(unsigned long long x) {
-    x ^= x >> 30;
-    x *= 0xBF58476D1CE4E5B9ull;
-    x ^= x >> 27;
-    x *= 0x94D049BB133111EBull;
-    return x ^ (x >> 31);
-}
-
-__device__ __forceinline__ float race_uniform(unsigned long long seed, unsigned pos, unsigned id) {
-    unsigned long long x = mix(seed + 0x9E3779B97F4A7C15ull);
-    x = mix(x ^ (static_cast<unsigned long long>(pos) * 0xD1B54A32D192ED03ull));
-    x = mix(x ^ static_cast<unsigned long long>(id));
-    const float u = (static_cast<float>(static_cast<unsigned>(x >> 40)) + 0.5f) * (1.0f / 16777216.0f);
-    return fminf(u, __uint_as_float(0x3F7FFFFFu));
-}
-
-}  // namespace ink2r
+#include "race_uniform.cuh"
 
 // One fp32 row's Gumbel race at `pos` under sample.cu's keys (ids base + i): the best score and its id.
 extern "C" __global__ void __launch_bounds__(1024) tf_ink2_race1(const float* __restrict__ x, int n, int base,

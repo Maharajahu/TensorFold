@@ -322,6 +322,7 @@ __device__ __forceinline__ void combine(const int32_t* __restrict__ pick, const 
 
 } // namespace ink2o
 
+#include "modelopt_fragments.cuh"
 #include "modelopt_prompt.cuh"
 
 // Pair indices are row * slots + slot. Items hold a physical expert ID, a global member offset and a count.
@@ -427,3 +428,19 @@ extern "C" __global__ void __launch_bounds__(256) tf_ink2moe_combine(const int32
     __nv_bfloat16* o, int rows, int hidden, int slots, int experts) {
   ink2o::combine(p, w, e, o, rows, hidden, slots, experts);
 }
+
+
+#define INK2_PROMPT_FRAGMENT(name, gate) \
+extern "C" __global__ void __launch_bounds__(128) name(const __nv_bfloat16* x, const uint32_t* codes, \
+    const uint16_t* scales, const uint16_t* table, const int* items, const int* count, const int* members, \
+    void* out, int n, int k, int stride, int slots, float gc, float uc) { \
+    ink2o::Weight w{}; \
+    w.codes = reinterpret_cast<const uint8_t*>(codes); \
+    w.scales = reinterpret_cast<const uint8_t*>(scales); \
+    w.N = n; w.K = k; \
+    ink2o::body_prompt<gate, true>(x, stride, gate ? slots : 0, w, k / 32, n / 32, items, count, members, \
+                                   out, gate ? n / 2 : n, -1, gc, uc, reinterpret_cast<const uint4*>(table)); \
+}
+INK2_PROMPT_FRAGMENT(tf_ink2_frag_gate_prompt, true)
+INK2_PROMPT_FRAGMENT(tf_ink2_frag_down_prompt, false)
+#undef INK2_PROMPT_FRAGMENT

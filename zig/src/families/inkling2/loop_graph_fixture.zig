@@ -66,6 +66,12 @@ pub const Fixture = struct {
         var row_groups: [2]cuda.Function = undefined;
         functions(@TypeOf(row_groups), &row_groups, d, &next);
         f.kernels.loop.qkv_group_fns = row_groups;
+        var dot_groups: [2]cuda.Function = undefined;
+        functions(@TypeOf(dot_groups), &dot_groups, d, &next);
+        f.kernels.glue.verify_dots = dot_groups;
+        var fragment_kernels: [4]cuda.Function = undefined;
+        functions(@TypeOf(fragment_kernels), &fragment_kernels, d, &next);
+        f.kernels.moe.fragments = fragment_kernels;
         f.kernels.moe.resident = 8;
         @import("loop_graph_recording.zig").conv = f.kernels.glue.conv.handle;
         f.model = .{ .gpa = a, .d = d, .w = &f.weights, .context = 32768, .layout = try @import("loop.zig").CacheLayout.init(&c.text, &f.weights.p, 32768) };

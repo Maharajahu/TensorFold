@@ -55,6 +55,7 @@ pub const Kernels = struct {
     mix_rows: cuda.Function,
     mix_roles: cuda.Function,
     rowdot: cuda.Function,
+    verify_dots: ?[2]cuda.Function = null,
     topk: cuda.Function,
     conv: cuda.Function,
     softcap: cuda.Function,
@@ -82,6 +83,7 @@ pub const Kernels = struct {
             .mix_rows = try mod.function("tf_ink2_mix_rows"),
             .mix_roles = try mod.function("tf_ink2_mix_roles"),
             .rowdot = try mod.function("tf_ink2_rowdot"),
+            .verify_dots = if (try d.currentCapability() == 120) .{ try mod.function("tf_ink2_verify_dots_4"), try mod.function("tf_ink2_verify_dots_8") } else null,
             .topk = try mod.function("tf_ink2_topk"),
             .conv = try mod.function("tf_ink2_conv"),
             .softcap = try mod.function("tf_ink2_softcap"),
@@ -151,6 +153,13 @@ fn tiled(rows: usize, j: usize, c: usize, x: u64, w: u64, out_bf16: bool) bool {
 pub fn rowdot(k: *const Kernels, s: cuda.Stream, x: u64, w: u64, out: u64, rows: usize, j: usize, c: usize, out_bf16: bool, sigmoid: bool) !void {
     var a: cuda.Args = .{};
     for ([_]u64{ x, w, out }) |v| a.add(v);
+    if (k.verify_dots) |pair| {
+        if (rows >= 2 and rows <= 16 and !sigmoid and j >= 512 and c >= 256) {
+            const group: usize = if (rows <= 4) 4 else 8;
+            for ([_]i32{ int(rows), int(j), int(c), @intFromBool(out_bf16) }) |v| a.add(v);
+            return go(pair[@intFromBool(rows > 4)], s, .{ .x = @intCast((j + 7) / 8), .y = @intCast((rows + group - 1) / group) }, 256, &a);
+        }
+    }
     if (tiled(rows, j, c, x, w, out_bf16)) { // 32 x 16 tiles, the same sums in the same order
         for ([_]i32{ int(rows), int(j), int(c), @intFromBool(sigmoid) }) |v| a.add(v);
         const f = if (out_bf16) k.rowdot_tiles_bf16 else k.rowdot_tiles;

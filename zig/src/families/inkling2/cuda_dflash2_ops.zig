@@ -42,6 +42,7 @@ pub const Kernels = struct {
     silu_fn: cuda.Function,
     topk_fn: cuda.Function,
     walk_fn: cuda.Function,
+    coupled_walk: cuda.Function,
 
     pub fn load(d: *const cuda.Driver) !Kernels {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
@@ -60,6 +61,7 @@ pub const Kernels = struct {
             .silu_fn = try mod.function("tf_ink2_df2_silu_mul"),
             .topk_fn = try mod.function("tf_ink2_df2_topk16"),
             .walk_fn = try mod.function("tf_ink2_df2_walk"),
+            .coupled_walk = try mod.function("tf_ink2_df2_coupled_walk"),
         };
     }
 
@@ -182,7 +184,9 @@ pub fn topk(k: *const Kernels, s: cuda.Stream, logits: u64, vals: u64, ids: u64,
     try go(k.topk_fn, s, .{ .x = @intCast(rows) }, 256, &a);
 }
 
-pub fn walk(k: *const Kernels, s: cuda.Stream, vals: u64, ids: u64, h: u64, pred: u64, succ: u64, seq: u64, c: *const cfg.Config) !void {
+pub const Coupling = struct { seed: u64, position: u32, inv_t: f32 };
+
+pub fn walk(k: *const Kernels, s: cuda.Stream, vals: u64, ids: u64, h: u64, pred: u64, succ: u64, seq: u64, c: *const cfg.Config, coupling: ?Coupling) !void {
     var a: cuda.Args = .{};
     a.add(vals);
     a.add(ids);
@@ -191,6 +195,12 @@ pub fn walk(k: *const Kernels, s: cuda.Stream, vals: u64, ids: u64, h: u64, pred
     a.add(succ);
     a.add(WalkArgs{ .slots = cfg.block_size - 1, .rank = c.rank, .top = c.top_k, .vocab = cfg.valid_vocab, .softcap = c.softcap });
     a.add(seq);
+    if (coupling) |rule| {
+        a.add(rule.seed);
+        a.add(rule.position);
+        a.add(rule.inv_t);
+        return go(k.coupled_walk, s, .{ .x = 1 }, 256, &a);
+    }
     try go(k.walk_fn, s, .{ .x = 1 }, 256, &a);
 }
 

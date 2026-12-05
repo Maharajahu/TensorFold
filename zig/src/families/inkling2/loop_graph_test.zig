@@ -26,6 +26,14 @@ test "Inkling decode graph records the real 48-visit round in direct order with 
         var f: fixture.Fixture = undefined;
         try f.init(&d);
         defer f.deinit();
+        // Exercise both checkpoint layouts through capture, refresh and replay.
+        if (ci % 2 == 0) {
+            for (f.weights.layers) |*layer| {
+                if (layer.experts.format != .nvfp4) continue;
+                layer.experts.w13.fragment_table = layer.experts.w13.amax + 4096;
+                layer.experts.w2.fragment_table = layer.experts.w2.amax + 8192;
+            }
+        }
         for ([_]usize{ 2047, 8191, 16383, 16384 }, 0..) |pos, step| {
             const frame = fixture.frame(widths, pos);
             const record = ci != 0;

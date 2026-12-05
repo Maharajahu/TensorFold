@@ -212,5 +212,6 @@ fn loadImpl(gpa: std.mem.Allocator, io_opt: ?std.Io, d: *const cuda.Driver, ck: 
     w.mlp_queries = try gpa.alloc(u64, c.text.layers);
     var l: Loader = .{ .w = &w, .arena = arena, .d = d, .io = io_opt, .dir = dir_opt, .world = world, .rank = rank };
     try weights.fill(&l, ck, c, p);
+    if (world == 1) try modelopt.prepareFragmentWeights(d, &w);
     return w;
 }
